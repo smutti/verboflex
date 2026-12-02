@@ -199,7 +199,11 @@ def read_page(factory, module=current, **filters):
 
 
 def semantic(page):
-    return page.model_dump(mode="json", exclude={"next_cursor"})
+    # Compare fields available in the pinned workspace, before source groups were exposed.
+    return page.model_dump(
+        mode="json",
+        exclude={"next_cursor": True, "items": {"__all__": {"authoring_source_group_id"}}},
+    )
 
 
 def explain_metadata(factory, module, product_id):
@@ -245,8 +249,22 @@ def test_metadata_preserves_languages_without_scanning_values_or_history(histori
 
 
 def test_same_data_first_continuation_and_filtered_pages(historical_factory):
-    factory, product, _ = historical_factory
+    factory, product, scope = historical_factory
     baseline, _ = baseline_module()
+    with factory() as session:
+        source_groups = dict(
+            session.execute(
+                select(TranslationValue.translation_key_id, TranslationValue.id).where(
+                    TranslationValue.scope_id == scope, TranslationValue.language == "en"
+                )
+            ).all()
+        )
+
+    def compare(actual, expected):
+        assert semantic(actual) == semantic(expected)
+        for item in actual.items:
+            assert item.authoring_source_group_id == source_groups[item.translation_key_id]
+
     for filters in (
         {},
         {"product_id": product},
@@ -255,11 +273,12 @@ def test_same_data_first_continuation_and_filtered_pages(historical_factory):
     ):
         expected = read_page(factory, baseline, **filters)
         actual = read_page(factory, **filters)
-        assert semantic(actual) == semantic(expected)
+        compare(actual, expected)
         assert bool(actual.next_cursor) == bool(expected.next_cursor)
         if actual.next_cursor:
-            assert semantic(read_page(factory, cursor=actual.next_cursor, **filters)) == semantic(
-                read_page(factory, baseline, cursor=expected.next_cursor, **filters)
+            compare(
+                read_page(factory, cursor=actual.next_cursor, **filters),
+                read_page(factory, baseline, cursor=expected.next_cursor, **filters),
             )
 
 

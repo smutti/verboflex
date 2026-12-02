@@ -272,6 +272,9 @@ WITH current AS ({_CURRENT}), aggregates AS MATERIALIZED (
     FROM effective
 ), contexts AS MATERIALIZED (
     SELECT key_id, scope_id, min(base_language) AS language,
+        (array_agg(group_id ORDER BY (language = base_language) DESC NULLS LAST, language)
+            FILTER (WHERE NOT is_deleted AND source_text IS NOT NULL))[1]
+            AS authoring_source_group_id,
         (array_agg(source_text ORDER BY is_deleted, language)
             FILTER (WHERE source_text IS NOT NULL))[1] AS source_text,
         bool_or(source_truncated) AS source_truncated,
@@ -377,7 +380,8 @@ WITH current AS ({_CURRENT}), aggregates AS MATERIALIZED (
 SELECT validity.valid, page.key_id, page.scope_id, page.rank,
        left(key.raw_key, 1024) AS raw_key, length(key.raw_key) > 1024 AS key_truncated,
        current.product_id, current.product_name, current.base_language,
-       context.source_text, coalesce(context.source_truncated, false) AS source_truncated,
+       context.source_text, context.authoring_source_group_id,
+       coalesce(context.source_truncated, false) AS source_truncated,
        coalesce(slots.items, '[]') AS slots
 FROM (SELECT NOT :has_cursor OR EXISTS(SELECT 1 FROM anchor) AS valid) AS validity
 LEFT JOIN page ON true

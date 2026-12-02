@@ -110,7 +110,33 @@ def _mapping(
         raise AuthoringError("Refresh the translation source before adding keys", 409) from None
 
 
-def file_languages(parser: CanonicalParserInput, scope: LocalizationScope) -> list[str]:
+def _imported_qt_languages(
+    session: Session, mapping: CapturedMapping, *, file_position: int | None = None
+) -> dict[int, list[str]]:
+    locator = TranslationValueLocator
+    query = (
+        select(locator.source_reference_position, TranslationValue.language)
+        .join(TranslationValue, TranslationValue.id == locator.value_id)
+        .where(
+            TranslationValue.scope_id == mapping.scope_id,
+            locator.import_execution_id == mapping.execution_id,
+            locator.format == "qt_ts",
+        )
+        .distinct()
+    )
+    if file_position is not None:
+        query = query.where(locator.source_reference_position == file_position)
+    languages: dict[int, list[str]] = {}
+    for position, language in session.execute(query):
+        languages.setdefault(position, []).append(language)
+    return languages
+
+
+def file_languages(
+    parser: CanonicalParserInput, scope: LocalizationScope, qt_languages: list[str] | None = None
+) -> list[str]:
+    if parser.format == "qt_ts" and qt_languages is not None:
+        return qt_languages if len(qt_languages) == 1 else []
     if parser.format == "android_xml":
         try:
             return [_confirmed_language(parser)]
@@ -164,6 +190,11 @@ def destinations(session: Session, *, product_id: UUID, actor_id: UUID) -> Autho
                 )
             )
             continue
+        qt_languages = (
+            _imported_qt_languages(session, mapping)
+            if any(layout.format == "qt_ts" for layout in layouts)
+            else {}
+        )
         for ref in mapping.source_references:
             if ref.repository_side == "keys":
                 continue
@@ -189,7 +220,9 @@ def destinations(session: Session, *, product_id: UUID, actor_id: UUID) -> Autho
                     provider=repository.provider,
                     repository_side=ref.repository_side,
                     base_language=mapping.base_language,
-                    languages=file_languages(parser, scope),
+                    languages=file_languages(
+                        parser, scope, qt_languages.get(ref.source_reference_position)
+                    ),
                     topology=mapping.topology,
                 )
             )
@@ -229,11 +262,14 @@ def resolve_file(
         content=b"",
         base_language=mapping.base_language,
     )
-    if (
-        parser is None
-        or parser.format not in {"android_xml", "json", "qt_ts", "ios_strings"}
-        or data.language not in file_languages(parser, scope)
-    ):
+    if parser is None or parser.format not in {"android_xml", "json", "qt_ts", "ios_strings"}:
+        raise AuthoringError("Language does not match the selected file")
+    qt_languages = (
+        _imported_qt_languages(session, mapping, file_position=data.file_position)
+        if parser.format == "qt_ts"
+        else {}
+    )
+    if data.language not in file_languages(parser, scope, qt_languages.get(data.file_position)):
         raise AuthoringError("Language does not match the selected file")
     return mapping, ref, parser
 

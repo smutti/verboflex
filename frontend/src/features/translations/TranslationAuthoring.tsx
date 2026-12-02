@@ -426,7 +426,9 @@ function AuthoringDialog({
         const groupId =
           selection.item.slots.find(
             (s) => s.group_id && s.language === selection.item.base_language,
-          )?.group_id ?? selection.item.slots.find((s) => s.group_id)?.group_id;
+          )?.group_id ??
+          selection.item.authoring_source_group_id ??
+          selection.item.slots.find((s) => s.group_id)?.group_id;
         if (!groupId) throw new Error("Source context unavailable");
         const detail = await getTranslationGroup({
           auth: accessToken,

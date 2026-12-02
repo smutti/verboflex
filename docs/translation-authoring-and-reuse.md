@@ -11,6 +11,11 @@ The entry appears under **New entries**, where reviewers can approve or reject i
 An existing missing language has **Add translation**; native plural rows also have
 **Add forms**. Imported empty values use the existing translation editor.
 
+You can keep only the language you are translating visible. **Add translation**
+loads the source key and context even when its column is hidden. For Qt TS files
+with imported messages, the editor uses the language declared in the file. For
+example, a file named `labels_pt.ts` can hold Brazilian Portuguese (`pt-BR`).
+
 For a missing language on an existing key, the saved entry also appears directly
 in its language cell, with its draft, approved or rejected status. **Edit saved entry**
 loads the same saved identity and version. Text search and **Needs review** include
