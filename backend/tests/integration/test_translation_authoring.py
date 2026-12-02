@@ -101,6 +101,130 @@ def test_new_key_draft_approval_candidate_and_exact_render(preview_session_facto
         assert any(v.logical_key == "new_key" and v.display_text == "Nuova stringa" for v in values)
 
 
+def test_missing_qt_translation_uses_the_imported_file_locale_and_hidden_source(
+    preview_session_factory, monkeypatch
+):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    from tests.integration.test_confirmed_layout_refresh import (
+        RefreshSource,
+        _published_confirmation,
+        _run,
+    )
+    from tests.integration.test_preview_jobs import _create_authority
+    from verboflex.core.config import Settings
+    from verboflex.integrations.bitbucket.client import BitbucketProviderReadError
+    from verboflex.models.user import User
+    from verboflex.schemas.translation_workspace import TranslationKeySearchQuery
+    from verboflex.services.translation_search import get_translation_group
+    from verboflex.services.translation_workspace import search_translation_keys
+    from verboflex.worker import import_tasks
+
+    def catalog(locale, sources):
+        messages = "".join(
+            f"<message><source>{key}</source><translation>{value}</translation></message>"
+            for key, value in sources
+        )
+        return (
+            f'<TS version="2.1" language="{locale}"><context><name>Menu</name>'
+            f"{messages}</context></TS>"
+        ).encode()
+
+    class QtSource(RefreshSource):
+        async def read_repository_source_file(self, session, **kwargs):
+            if kwargs["path"] not in self.files:
+                raise BitbucketProviderReadError(kind="not_found")
+            return await super().read_repository_source_file(session, **kwargs)
+
+    factory = preview_session_factory
+    source_key = "Open folder"
+    adapter = QtSource(
+        files={
+            "labels_en.ts": catalog("en", [("Menu", "Menu"), (source_key, source_key)]),
+            "labels_pt.ts": catalog("pt_BR", [("Menu", "Menu")]),
+            "labels_cz.ts": catalog("cs_CZ", [("Menu", "Nabídka")]),
+        },
+        commit_hashes=["a" * 40],
+    )
+    product, mapping = _published_confirmation(factory, adapter)
+    settings = Settings(
+        bitbucket_oauth_client_id="worker-test-client",
+        bitbucket_oauth_client_secret=SecretStr("worker-test-secret"),
+        bitbucket_token_encryption_keyring=SecretStr(Fernet.generate_key().decode()),
+    )
+    monkeypatch.setattr(import_tasks, "get_settings", lambda: settings)
+    monkeypatch.setattr(import_tasks, "SessionFactory", factory)
+    monkeypatch.setattr(import_tasks, "create_repository_read_adapters", lambda _: adapter)
+    job = _run(factory, product, mapping)
+    assert job.state == "current", (job.error_category, job.error_message)
+    _create_authority(factory, role_name="translator")
+    with factory() as session:
+        actor = session.scalars(select(User.id).where(User.display_name == "Translator")).one()
+        files = authoring.destinations(session, product_id=product, actor_id=actor).items
+        assert {file.path: file.languages for file in files} == {
+            "labels_en.ts": ["en"],
+            "labels_pt.ts": ["pt-BR"],
+            "labels_cz.ts": ["cs-CZ"],
+        }
+        target = next(file for file in files if file.path == "labels_pt.ts")
+    with factory() as session:
+        page = search_translation_keys(
+            session,
+            principal_id=actor,
+            cursor_secret="synthetic-key-page-secret" * 2,
+            query=TranslationKeySearchQuery(
+                product_id=product,
+                q=source_key,
+                visible_languages=["pt-BR"],
+                language="pt-BR",
+                work_status="needs_translation",
+            ),
+        )
+        (key,) = page.items
+        (slot,) = key.slots
+        assert (slot.language, slot.kind, slot.group_id) == ("pt-BR", "absent", None)
+        source = get_translation_group(session, group_id=key.authoring_source_group_id)
+        (value,) = source.values
+        fields = {field["name"]: field["value"] for field in value.selector_fields}
+        data = AuthoringInput(
+            scope_id=target.scope_id,
+            execution_id=target.execution_id,
+            file_position=target.file_position,
+            key=key.raw_key,
+            parent_key_id=key.translation_key_id,
+            language=slot.language,
+            context=fields["context"],
+            identity_kind=fields["identity_kind"],
+            source_text=value.source_text,
+            forms=[{"text": "Abrir pasta"}],
+        )
+    for wrong_language in ("pt", "cs-CZ"):
+        with factory.begin() as session, pytest.raises(authoring.AuthoringError, match="Language"):
+            authoring.save(
+                session,
+                product_id=product,
+                actor_id=actor,
+                request_id=uuid4(),
+                data=data.model_copy(update={"language": wrong_language}),
+            )
+    with factory.begin() as session:
+        saved = authoring.save(
+            session, product_id=product, actor_id=actor, request_id=uuid4(), data=data
+        )
+        assert saved.state == "draft" and saved.path == "labels_pt.ts"
+        scope = session.get_one(LocalizationScope, target.scope_id)
+        _, ref, parser = authoring.resolve_file(session, scope, data)
+        snapshot = SourceFileSnapshot(ref, replace(parser, content=adapter.files[ref.path]))
+        result = render_file(snapshot, authoring.operations(data, parser.format))
+        parsed = parse_canonical_snapshot(replace(parser, content=result.content))
+        assert not parsed.issues
+        assert {(v.logical_key, v.language, v.display_text) for v in parsed.values} == {
+            ("Menu", "pt-BR", "Menu"),
+            (source_key, "pt-BR", "Abrir pasta"),
+        }
+
+
 def test_authoring_duplicate_stale_and_foreign_destination_rejected(
     preview_session_factory, monkeypatch
 ):

@@ -107,6 +107,7 @@ class TranslationKeySummary(ClosedTranslationModel):
     base_language: LanguageCode | None
     rank: Annotated[int, Field(ge=0, le=3)]
     source_text: Preview | None
+    authoring_source_group_id: UUID | None = None
     source_truncated: bool
     slots: Annotated[list[TranslationLanguageSlot], Field(max_length=20)]
 

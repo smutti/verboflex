@@ -6391,6 +6391,10 @@ export type TranslationKeyPageResponse = {
  */
 export type TranslationKeySummary = {
     /**
+     * Authoring Source Group Id
+     */
+    authoring_source_group_id?: string | null;
+    /**
      * Base Language
      */
     base_language: string | null;

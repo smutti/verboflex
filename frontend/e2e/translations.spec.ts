@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { editable, group, keyPage } from "./fixtures/translation-scroll";
 import type {
   RoleName,
   TranslationGroupDetailResponse,
@@ -322,6 +323,126 @@ async function setup(page: Page, role: RoleName = "admin") {
   });
   return state;
 }
+
+test("adds a Qt translation with only the missing regional language visible", async ({
+  page,
+}) => {
+  await setup(page);
+  const source = editable("source-group");
+  source.raw_key = "Open folder";
+  source.language = "en";
+  Object.assign(source.values[0], {
+    source_text: source.raw_key,
+    selector_fields: [
+      { name: "context", value: "Menu" },
+      { name: "identity_kind", value: "source" },
+    ],
+  });
+  const languages = [
+    { code: "en", label: "English" },
+    { code: "pt-BR", label: "Portuguese (Brazil)" },
+  ];
+  const result = keyPage({
+    items: [
+      group("folder-key", { raw_key: source.raw_key, language: "pt-BR" }),
+    ],
+  });
+  const row = result.items[0];
+  row.authoring_source_group_id = source.id;
+  Object.assign(row.slots[0], {
+    language_label: languages[1].label,
+    kind: "absent",
+    group_id: null,
+    editable: false,
+    effective_text: null,
+    value_count: 0,
+    states: [],
+    preview_kind: "absent",
+  });
+  result.available_languages = languages;
+  await page.route("**/translations/options", (route) =>
+    json(route, {
+      products: [{ id: "alpha", name: "Alpha" }],
+      languages,
+    }),
+  );
+  await page.route("**/translations/keys?**", (route) => json(route, result));
+  await page.route("**/translations/source-group", (route) =>
+    json(route, source),
+  );
+  await page.route("**/alpha/authoring/destinations", (route) =>
+    json(route, {
+      items: [
+        {
+          scope_id: "scope",
+          execution_id: "execution",
+          file_position: 3,
+          path: "labels_pt.ts",
+          format: "qt_ts",
+          repository: "team/app",
+          provider: "bitbucket",
+          repository_side: "direct",
+          base_language: "en",
+          languages: ["pt-BR"],
+          topology: "direct",
+        },
+      ],
+      blocked_scopes: [],
+      truncated: false,
+    }),
+  );
+  await page.route("**/alpha/authoring?**", (route) =>
+    json(route, { items: [], next_after: null }),
+  );
+  await page.route("**/alpha/authoring/*", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      file_position: 3,
+      execution_id: "execution",
+      language: "pt-BR",
+      parent_key_id: "folder-key",
+      key: "Open folder",
+      context: "Menu",
+      identity_kind: "source",
+      source_text: "Open folder",
+      forms: [{ form: "other", text: "Abrir pasta" }],
+    });
+    await json(route, {
+      id: "entry",
+      version: 1,
+      state: "draft",
+      path: "labels_pt.ts",
+      input: body,
+    });
+  });
+  await page.goto(
+    "/translations?product_id=alpha&language=pt-BR&work_status=needs_translation",
+  );
+  await page
+    .getByRole("button", { name: "Add translation", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Context", { exact: true })).toHaveValue(
+    "Menu",
+  );
+  await expect(dialog.getByLabel("Source text", { exact: true })).toHaveValue(
+    source.raw_key,
+  );
+  await expect(dialog.getByLabel("File", { exact: true })).toHaveValue(
+    "team/app · labels_pt.ts",
+  );
+  await dialog.getByLabel("Translation", { exact: true }).fill("Abrir pasta");
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        response.url().includes("/authoring/"),
+    ),
+    dialog.getByRole("button", { name: "Save", exact: true }).click(),
+  ]);
+  await expect(dialog).toHaveCount(0);
+});
 
 test("UI4 inventory covers 50 instances, eight categories and three open axes", () => {
   expect(Object.keys(considerations)).toHaveLength(8);
