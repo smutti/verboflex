@@ -168,14 +168,29 @@ def test_waiting_deadline_is_visible_when_the_change_is_on_an_older_page(review_
     assert not data["can_create_pr"]
 
 
-def test_stale_approval_reports_catalog_change_including_legacy_blocked_job(review_api):
+def test_incompatible_mapping_reports_catalog_change_including_legacy_blocked_job(review_api):
+    from dataclasses import replace
+    from uuid import uuid4
+
     from tests.integration.test_writeback_authority import _run
+    from verboflex.services.submission_codec import (
+        decode_approval_snapshot,
+        encode_approval_snapshot,
+    )
 
     client, seed, _, factory = review_api
     url = configure(client, seed)
     remote = Remote(seed, factory)
     job_id = approve(factory, seed, "Synthetic older approval")
     assert _run(factory, seed.product_id, seed.mapping_id).state == "current"
+    with factory.begin() as session:
+        job = session.get_one(BranchJob, job_id)
+        captured = decode_approval_snapshot(job.authority)
+        job.authority = encode_approval_snapshot(
+            replace(
+                captured, mappings=tuple(replace(m, mapping_id=uuid4()) for m in captured.mappings)
+            )
+        )
     assert run(factory, remote, job_id) == ("blocked", "import_changed")
     with factory.begin() as session:
         session.get_one(BranchJob, job_id).error_code = "authority_changed"
@@ -188,6 +203,21 @@ def test_stale_approval_reports_catalog_change_including_legacy_blocked_job(revi
     with factory() as session:
         assert session.get_one(BranchJob, job_id).error_code == "authority_changed"
     assert not remote.commits and not remote.prs
+
+
+def test_equivalent_import_does_not_leave_a_false_publication_blocker(review_api):
+    from tests.integration.test_writeback_authority import _run
+
+    client, seed, _, factory = review_api
+    url = configure(client, seed)
+    remote = Remote(seed, factory)
+    job = approve(factory, seed, "Still approved")
+    assert _run(factory, seed.product_id, seed.mapping_id).state == "current"
+    assert run(factory, remote, job) == ("committed", None)
+    status = client.get(url).json()
+    assert status["blocked_change"] is None and status["waiting_changes"] == 0
+    assert status["items"][0]["state"] == "committed"
+    assert len(remote.commits) == 1 and not remote.prs
 
 
 def test_all_http_projections_include_verified_target_status(review_api):

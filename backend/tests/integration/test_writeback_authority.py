@@ -144,10 +144,11 @@ class SeparateSource(RefreshSource):
         return page
 
 
-def seed_writeback_authority(factory, monkeypatch, *, separate=False, members=2):
+def seed_writeback_authority(factory, monkeypatch, *, separate=False, members=2, files=None):
     """Reusable 06/07 fixture: no fabricated selectors, locators or byte digests."""
     adapter = (SeparateSource if separate else RefreshSource)(
-        files={
+        files=files
+        or {
             f"app/res/values-{language}/strings.xml": (
                 (
                     f'<resources><plurals name="hello"><item quantity="one">{one}</item>'
@@ -176,7 +177,7 @@ def seed_writeback_authority(factory, monkeypatch, *, separate=False, members=2)
     monkeypatch.setattr(import_tasks, "SessionFactory", factory)
     monkeypatch.setattr(import_tasks, "create_repository_read_adapters", lambda _: adapter)
     job = _run(factory, product_id, mapping_id)
-    assert job.state == "current"
+    assert job.state == "current", (job.error_category, job.error_message)
     actor_id = uuid4()
     principal = Principal(actor_id, f"{actor_id}@example.test", "Writer", (RoleName.ADMIN,), False)
     with factory.begin() as session:

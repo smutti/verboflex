@@ -13,9 +13,9 @@ commits on the same working branch. Merging remains a Bitbucket action.
 The publication summary keeps the open PR link, the first blocked change and the
 number of pending changes visible on every history page. New approvals join the
 open PR once their commits reach Bitbucket. Editing and approving a translation
-are separate from merging it. An approval tied to an older import requires
-administrator review. The panel identifies the affected change and suppresses
-retries that would reuse the same obsolete approval.
+are separate from merging it. An approval whose mapping or selected catalog value
+has become incompatible requires review. The panel identifies the affected change;
+a compatible import alone does not invalidate the frozen approval.
 
 When Bitbucket temporarily limits requests, **Publish translations** shows when
 VerboFlex will try again. Celery saves that deadline in the database and resumes
@@ -100,10 +100,24 @@ workers recheck membership, product configuration, import identity and constrain
 before sending. A reviewer can request the PR or retry a blocked operation.
 
 The renderer preserves the original localization structure and accumulates
-approved edits against their imported file baseline. For formats other than shared MOKO it checks the last verified working-file bytes before appending a commit.
-An external change to a managed file, a new import or a changed configuration can
-block an operation for review; the worker never force-pushes or resets the branch.
+approved edits against their imported file baseline. For formats other than Qt and
+shared MOKO it checks the last verified working-file bytes before appending a commit.
+An incompatible change to a managed file or configuration can block an operation
+for review; the worker never force-pushes or resets the branch. A successful new
+import of the same mapping does not invalidate a queued approval solely because
+its execution ID changed. Current permissions, mapping identity and key constraints
+remain mandatory, and the approval retains its original immutable source proof.
 Unrelated files are not included in the commit.
+
+Qt approvals are compared with the current working branch by message identity,
+language and selector. Compatible rebases preserve unrelated entries and source
+location changes. Already-present approved text records the observed commit without
+an empty commit; a new approved entry is inserted only when its identity is absent.
+A conflicting selected text, missing existing entry, ambiguous identity or changed
+message structure still blocks publication. Consecutive approvals can replace their
+own preceding committed value. Historical edits to other entries are never replayed.
+These checks use the immutable branch head and the provider's expected-parent guard,
+so concurrent changes cannot be overwritten.
 
 Shared MOKO translation catalogs can contain duplicate keys belonging to other
 products. Editing a unique key preserves those unrelated occurrences byte for
@@ -119,7 +133,7 @@ other keys, comments and formatting. If the approved replacement is already
 present with equivalent structure, the worker records the observed revision.
 Insertions require a missing entry or a unique, structurally matching existing
 entry with the approved value. An ambiguous or conflicting target requires
-review. Other file formats retain the whole-file checks.
+review. Formats other than Qt and shared MOKO retain the whole-file checks.
 
 After a rebase, a second publication request can refer to the source of an
 earlier merged PR. **Check and retry** first looks for the requested PR's own

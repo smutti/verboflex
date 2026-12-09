@@ -27,7 +27,7 @@ from verboflex.localization.importing.core import (
     MAX_CANONICAL_AGGREGATE_BYTES,
 )
 from verboflex.localization.moko_layout import moko_layout
-from verboflex.localization.writing.branch_overlay import overlay_approved_moko
+from verboflex.localization.writing.branch_overlay import overlay_approved_moko, overlay_approved_qt
 from verboflex.localization.writing.core import WritebackRejected
 from verboflex.localization.writing.registry import render_file
 from verboflex.models.bitbucket_connection import BitbucketConnection
@@ -99,7 +99,7 @@ def _authorize(session: Session, workflow: BranchWorkflow, job: BranchJob) -> No
                 scope is None
                 or m.mapping_id != mapping.id
                 or scope.current_mapping_id != mapping.id
-                or scope.active_execution_id != m.execution_id
+                or scope.active_execution_id is None
             ):
                 raise BranchWorkflowError("import_changed")
         for p in captured.proposals:
@@ -261,9 +261,12 @@ async def _prepare(
                 if previous is not None and previous.baseline_sha256 != file.authority.sha256:
                     # A refreshed import can incorporate our already-merged file.
                     # Only adopt bytes identical to the last verified branch file.
-                    if previous.content_sha256 != file.authority.sha256:
+                    if (
+                        previous.content_sha256 != file.authority.sha256
+                        and file.parser_input.format != "qt_ts"
+                    ):
                         raise BranchWorkflowError("import_changed")
-                    adopted = True
+                    adopted = previous.content_sha256 == file.authority.sha256
                 old_edits = (
                     decode_approval_snapshot(previous.edits) if previous and not adopted else ()
                 )
@@ -297,7 +300,13 @@ async def _prepare(
                 and snapshot.parser_input.format == "android_xml"
                 and moko_layout(snapshot.parser_input.path) is not None
             )
-            if shared_moko and (old_edits or current != snapshot.parser_input.content):
+            if snapshot.parser_input.format == "qt_ts":
+                # Import execution IDs are provenance, not proof of a conflict.
+                # Validate the frozen approval, then compare only its selected
+                # values with this immutable head and retain all unrelated bytes.
+                render_file(snapshot, file.edits)
+                content = overlay_approved_qt(snapshot, current, file.edits, old_edits)
+            elif shared_moko and (old_edits or current != snapshot.parser_input.content):
                 # Validate the new approval on its original import. Only rebind
                 # those selected values; historical edits must never rewrite
                 # unrelated changes from the destination or another product.

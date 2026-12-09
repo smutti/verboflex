@@ -1,7 +1,8 @@
-"""Apply just the newly approved MOKO values to a verified working file."""
+"""Apply selected approved values to compatible Qt or shared MOKO branch files."""
 
 from dataclasses import replace
 
+from verboflex.localization.importing.core import CanonicalValue
 from verboflex.localization.moko_layout import moko_layout
 from verboflex.localization.writing.core import (
     SourceFileSnapshot,
@@ -35,6 +36,37 @@ def overlay_approved_moko(
         or (parser.format != "android_xml")
     ):
         raise WritebackRejected(WritebackReason.SOURCE_FILE_CHANGED)
+    return _overlay(snapshot, current, operations, previous)
+
+
+def overlay_approved_qt(
+    snapshot: SourceFileSnapshot,
+    current: bytes,
+    operations: tuple[WriteOperation, ...],
+    previous: tuple[WriteOperation, ...],
+) -> bytes:
+    """Preserve a rebased catalog while checking every selected text and structure."""
+    if snapshot.parser_input.format != "qt_ts":
+        raise WritebackRejected(WritebackReason.SOURCE_FILE_CHANGED)
+    return _overlay(snapshot, current, operations, previous)
+
+
+def _selected_structure(value: CanonicalValue) -> tuple[object, ...]:
+    # lupdate/rebases can move source-code locations without changing a message.
+    # Context, source, disambiguation, forms and translation attributes stay bound.
+    structural = replace(
+        value, structure=tuple(node for node in value.structure if node.kind != "qt_ts:location")
+    )
+    return _structure(structural, selected=True)
+
+
+def _overlay(
+    snapshot: SourceFileSnapshot,
+    current: bytes,
+    operations: tuple[WriteOperation, ...],
+    previous: tuple[WriteOperation, ...],
+) -> bytes:
+    parser = snapshot.parser_input
     additions = tuple(op for op in operations if isinstance(op, WriteInsert))
     reference = (
         replace(parser, content=render_insertions(parser, additions)) if additions else parser
@@ -47,8 +79,9 @@ def overlay_approved_moko(
     originals = {_identity(v): v for v in original.values}
     values = {_identity(v): v for v in working.values}
     positions: dict[str, set[int]] = {}
-    for v in working.values:
-        positions.setdefault(v.logical_key, set()).add(v.locator.position)
+    if parser.format == "android_xml":
+        for v in working.values:
+            positions.setdefault(v.logical_key, set()).add(v.locator.position)
     prior = {_identity(op): op.replacement_text for op in previous}
     edits = []
     missing = []
@@ -62,11 +95,7 @@ def overlay_approved_moko(
                 raise WritebackRejected(WritebackReason.SOURCE_FILE_CHANGED)
             missing.append(op)
             continue
-        if (
-            old is None
-            or value is None
-            or _structure(old, selected=True) != _structure(value, selected=True)
-        ):
+        if old is None or value is None or _selected_structure(old) != _selected_structure(value):
             raise WritebackRejected(WritebackReason.SOURCE_FILE_CHANGED)
         if value.display_text == op.replacement_text:
             continue

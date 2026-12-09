@@ -11,6 +11,13 @@ write rejection and verification of accepted commits and pull requests. They
 exercise the persisted retry deadline, queue order and a permission change
 during the pause. The Italian publication flow in Playwright follows a paused
 approval through confirmation to the open review link.
+Publication regressions also cover queued approvals across compatible imports,
+Qt rebases with unrelated edits and moved source locations, already-published
+values, consecutive approvals and real conflicts. Frozen approvals remain separate
+from later drafts. The focused mutation check in
+`tools/verify_branch_publication_mutants.py` requires a disposable PostgreSQL
+database through `VERBOFLEX_TEST_POSTGRES_ADMIN_URL` and runs five deliberate
+faults against a temporary source copy without contacting a real provider.
 
 The code-key and screenshot tests use synthetic Kotlin/Java, Angular and localization fixtures.
 The backend job installs the bounded TypeScript/Angular parser and runs the real
