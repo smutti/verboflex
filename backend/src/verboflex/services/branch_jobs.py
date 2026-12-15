@@ -317,7 +317,7 @@ async def _prepare(
                     raise BranchWorkflowError("file_changed")
                 if current != render_file(snapshot, old_edits).content:
                     raise BranchWorkflowError("file_changed")
-                content = render_file(snapshot, operations).content
+                content = render_file(snapshot, operations, approved=True).content
             files.append(
                 {
                     "path": file.authority.path,

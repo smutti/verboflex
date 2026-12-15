@@ -429,7 +429,7 @@ async def prepare_writeback(
     output_bytes = 0
     for key in sorted(groups):
         snapshot, edits = groups[key]
-        result = render_file(snapshot, tuple(edits[i] for i in sorted(edits)))
+        result = render_file(snapshot, tuple(edits[i] for i in sorted(edits)), approved=True)
         output_bytes += len(result.content)
         if output_bytes > MAX_CANONICAL_AGGREGATE_BYTES:
             raise WritebackRejected(WritebackReason.LIMIT_EXCEEDED)

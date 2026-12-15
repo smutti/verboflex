@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from verboflex.localization.importing.core import CanonicalValue
 from verboflex.localization.moko_layout import moko_layout
+from verboflex.localization.writing import qt_ts
 from verboflex.localization.writing.core import (
     SourceFileSnapshot,
     WritebackReason,
@@ -95,7 +96,23 @@ def _overlay(
                 raise WritebackRejected(WritebackReason.SOURCE_FILE_CHANGED)
             missing.append(op)
             continue
-        if old is None or value is None or _selected_structure(old) != _selected_structure(value):
+        # Earlier approvals may already have removed this message's unfinished flag.
+        comparable = old
+        if (
+            old is not None
+            and value is not None
+            and parser.format == "qt_ts"
+            and any(
+                node.kind == "qt_ts:translation" and dict(node.fields).get("status") == "active"
+                for node in value.structure
+            )
+        ):
+            comparable = qt_ts.finished_translation(old)
+        if (
+            comparable is None
+            or value is None
+            or _selected_structure(comparable) != _selected_structure(value)
+        ):
             raise WritebackRejected(WritebackReason.SOURCE_FILE_CHANGED)
         if value.display_text == op.replacement_text:
             continue
@@ -106,4 +123,6 @@ def _overlay(
     content = _render_edits(working_input, tuple(edits))[0] if edits else current
     if missing:
         content = render_insertions(replace(working_input, content=content), tuple(missing))
+    if parser.format == "qt_ts":
+        content, _ = qt_ts.finalize_approved(replace(parser, content=content), operations)
     return content
