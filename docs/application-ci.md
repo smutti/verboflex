@@ -310,3 +310,11 @@ retained-catalog messages and their available actions.
 The disposable approval-branch smoke cancels and confirms the publication from
 the browser, checks the resulting Bitbucket fixture link after a reload, and
 verifies that the provider recorded exactly one pull request.
+
+Queue regressions in `tests/worker/test_bounded_tasks.py` use the disposable Redis
+broker to verify concurrent duplicate suppression, producer failure recovery,
+expired leases, stale completion ownership, actual publication priority, and Beat
+coalescing/expiry. PostgreSQL approval-target and branch-workflow tests replay
+queued observations and verify that they perform one provider check, retain
+rate-limit backoff, and release observation ownership. No real repository or
+production queue is used by these tests.

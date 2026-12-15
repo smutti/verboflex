@@ -504,7 +504,7 @@ def test_rate_limited_publication_precedes_background_pr_checks(
     with factory.begin() as session:
         session.get_one(BranchJob, pr).updated_at = datetime.now(UTC) - timedelta(hours=2)
         session.flush()
-        assert dispatchable_jobs(session)[:2] == [next_job, pr]
+        assert dispatchable_jobs(session) == [next_job]
         session.get_one(BranchJob, next_job).retry_at = datetime.now(UTC) + timedelta(minutes=1)
         session.flush()
         assert not dispatchable_jobs(session)
@@ -1037,3 +1037,70 @@ def test_duplicate_rebased_pr_requires_verified_merge_and_current_values(
         assert run(factory, remote, changed) == ("committed", None)
         with factory() as s:
             assert has_unpublished_commits(s, workflow_id)
+
+
+def test_duplicate_pr_checks_recheck_due_time_and_release_claim(
+    preview_session_factory, monkeypatch
+):
+    from verboflex.services.branch_jobs import refresh_branch_pr
+
+    factory = preview_session_factory
+    seed, remote = setup(factory, monkeypatch)
+    run(factory, remote, approve(factory, seed, "Synthetic publication"))
+    with factory.begin() as session:
+        job = request_pr(session, product_id=seed.product_id, actor_id=seed.actor_id).id
+    run(factory, remote, job)
+    calls = []
+
+    async def observe(session, **kwargs):
+        calls.append(kwargs)
+        return WriteOutcome("unknown", "rate_limited", provider_status=429)
+
+    remote.read_pull_request = observe
+    with factory.begin() as session:
+        session.get_one(BranchJob, job).updated_at = datetime.now(UTC) - timedelta(hours=2)
+    for _ in range(20):
+        asyncio.run(refresh_branch_pr(factory, job_id=job, writes=remote, due_only=True))
+    assert len(calls) == 1
+    with factory() as session:
+        row = session.get_one(BranchJob, job)
+        assert row.owner is None and row.state == "open" and row.error_code == "rate_limited"
+
+
+def test_dispatch_prioritizes_publication_and_skips_shared_observation_cooldown(
+    preview_session_factory, monkeypatch
+):
+    from verboflex.services import branch_catalog_refresh
+    from verboflex.worker import branch_tasks
+
+    factory = preview_session_factory
+    seed, remote = setup(factory, monkeypatch)
+    committed = approve(factory, seed, "Synthetic first approval")
+    run(factory, remote, committed)
+    with factory.begin() as session:
+        pr = request_pr(session, product_id=seed.product_id, actor_id=seed.actor_id).id
+    run(factory, remote, pr)
+    with factory.begin() as session:
+        for job in (committed, pr):
+            session.get_one(BranchJob, job).updated_at = datetime.now(UTC) - timedelta(hours=2)
+    monkeypatch.setattr(branch_tasks, "SessionFactory", factory)
+    monkeypatch.setattr(branch_catalog_refresh, "refresh_committed_catalogs", lambda *a: None)
+    paused = [True]
+    monkeypatch.setattr(branch_tasks, "observation_paused", lambda *a: paused[0])
+    sent = []
+
+    def enqueue(*, args, priority):
+        sent.append((args, priority))
+        return object()
+
+    monkeypatch.setattr(branch_tasks.run_branch_job, "apply_async", enqueue)
+    assert branch_tasks.dispatch_branch_jobs() == 0
+    paused[0] = False
+    assert branch_tasks.dispatch_branch_jobs() == 2
+    assert {args[0] for args, priority in sent} == {str(committed), str(pr)}
+    assert all(priority == 9 for args, priority in sent)
+    sent.clear()
+    paused[0] = True
+    publication = approve(factory, seed, "Synthetic next approval")
+    assert branch_tasks.dispatch_branch_jobs() == 1
+    assert sent == [((str(publication),), 0)]
