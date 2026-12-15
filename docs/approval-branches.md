@@ -308,8 +308,9 @@ a one-minute lease and expiry, so stale ticks do not replay obsolete sweeps.
 
 New publication jobs and the dispatchers that discover them use priority 0;
 history observations and other periodic sweeps use priority 9 on the Redis queue. Worker prefetch is one. Pending publications are
-selected before history checks, and a workflow with queued/running publications
-pauses its history observations. Branch tasks use the configured import task
+selected before history checks, and a runnable publication pauses history observations across workflows sharing
+the provider connection. A permanently blocked predecessor does not freeze
+unrelated history checks. Workers recheck this condition before provider I/O. Branch tasks use the configured import task
 time limits, bounding an individual stalled provider request sequence.
 
 Workers recheck the 15-minute observation interval under the database row lock,

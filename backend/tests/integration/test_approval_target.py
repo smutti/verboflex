@@ -323,3 +323,35 @@ def test_queued_duplicate_observation_preserves_provider_backoff(
     assert len(calls) == 1
     with factory() as session:
         assert session.get_one(BranchJob, job).error_code == "rate_limited"
+
+
+def test_other_product_publication_reserves_provider_but_blocked_backlog_does_not(
+    preview_session_factory, monkeypatch
+):
+    factory = preview_session_factory
+    seed, remote = setup(factory, monkeypatch)
+    history = approve(factory, seed, "Synthetic history")
+    run(factory, remote, history)
+    other, _ = setup(factory, monkeypatch)
+    publication = approve(factory, other, "Synthetic foreground")
+    original = remote.resolve_repository_branch
+    calls = []
+
+    async def counted(session, **kwargs):
+        calls.append(kwargs)
+        return await original(session, **kwargs)
+
+    remote.resolve_repository_branch = counted
+    with factory.begin() as session:
+        session.get_one(BranchJob, history).updated_at = datetime.now(UTC) - timedelta(hours=2)
+    with factory() as session:
+        assert dispatchable_jobs(session) == [publication]
+    asyncio.run(refresh_approval_target(factory, job_id=history, reads=remote, due_only=True))
+    assert calls == []
+    with factory.begin() as session:
+        session.get_one(BranchJob, publication).state = "blocked"
+    approve(factory, other, "Synthetic waiting behind blocked work")
+    with factory() as session:
+        assert dispatchable_jobs(session) == [history]
+    asyncio.run(refresh_approval_target(factory, job_id=history, reads=remote, due_only=True))
+    assert len(calls) == 1

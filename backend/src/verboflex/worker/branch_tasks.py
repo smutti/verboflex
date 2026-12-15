@@ -16,7 +16,11 @@ from verboflex.models.review import ReviewActivity, TranslationProposal
 from verboflex.services.approval_target import refresh_approval_target
 from verboflex.services.bitbucket_oauth import BitbucketOAuthService, BitbucketOAuthTokenExchange
 from verboflex.services.branch_jobs import LEASE, TERMINAL, execute_branch_job, refresh_branch_pr
-from verboflex.services.branch_observation import observation_due, observation_due_clause
+from verboflex.services.branch_observation import (
+    observation_due,
+    observation_due_clause,
+    publication_pending_clause,
+)
 from verboflex.worker.bounded_tasks import (
     BACKGROUND_PRIORITY,
     observation_paused,
@@ -35,7 +39,9 @@ async def _run(job_id: UUID) -> None:
             row is not None
             and (refresh or check_target)
             and (
-                not observation_due(row, datetime.now(UTC)) or observation_paused(app, workflow_id)
+                not observation_due(row, datetime.now(UTC))
+                or s.scalar(select(publication_pending_clause(TERMINAL)))
+                or observation_paused(app, workflow_id)
             )
         ):
             return
@@ -97,16 +103,8 @@ def dispatchable_jobs(session: Session) -> list[UUID]:
         )
         .exists()
     )
-    # A per-proposal minute poll exhausts a shared provider budget as approvals grow.
-    # Let a throttled publication resume before spending its budget on history.
-    paused_publication = (
-        select(earlier.id)
-        .where(
-            earlier.workflow_id == BranchJob.workflow_id,
-            or_(earlier.retry_at.is_not(None), earlier.state.in_(("queued", "running", "sending"))),
-        )
-        .exists()
-    )
+    # All workflows share the provider connection: ready writes take precedence.
+    paused_publication = publication_pending_clause(TERMINAL)
     due = observation_due_clause(now)
     current_approval = (
         select(ReviewActivity.id)

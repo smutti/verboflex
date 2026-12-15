@@ -575,7 +575,7 @@ async def refresh_branch_pr(
     writes: BitbucketWriteAdapter,
     due_only: bool = False,
 ) -> str | None:
-    from verboflex.services.branch_observation import observation_due
+    from verboflex.services.branch_observation import observation_due, publication_pending_clause
 
     owner, now = uuid4(), datetime.now(UTC)
     with factory.begin() as s:
@@ -585,7 +585,13 @@ async def refresh_branch_pr(
             or job.state != "open"
             or job.pr_id is None
             or (job.owner is not None and job.updated_at > now - LEASE)
-            or (due_only and not observation_due(job, now))
+            or (
+                due_only
+                and (
+                    not observation_due(job, now)
+                    or s.scalar(select(publication_pending_clause(TERMINAL)))
+                )
+            )
         ):
             return None
         workflow = s.get_one(BranchWorkflow, job.workflow_id)

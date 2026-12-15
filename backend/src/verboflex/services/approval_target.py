@@ -22,8 +22,8 @@ from verboflex.models.branch_workflow import BranchJob, BranchWorkflow
 from verboflex.models.product import Product
 from verboflex.models.repository import Repository
 from verboflex.models.review import ReviewActivity, TranslationProposal
-from verboflex.services.branch_jobs import LEASE
-from verboflex.services.branch_observation import observation_due
+from verboflex.services.branch_jobs import LEASE, TERMINAL
+from verboflex.services.branch_observation import observation_due, publication_pending_clause
 from verboflex.services.branch_workflow import active_mapping
 from verboflex.services.submission_codec import decode_approval_snapshot
 from verboflex.services.submission_selection import (
@@ -77,7 +77,13 @@ async def refresh_approval_target(
             job is None
             or job.state != "committed"
             or job.kind != "commit"
-            or (due_only and not observation_due(job, now))
+            or (
+                due_only
+                and (
+                    not observation_due(job, now)
+                    or session.scalar(select(publication_pending_clause(TERMINAL)))
+                )
+            )
             or (job.owner is not None and job.updated_at > now - LEASE)
         ):
             return None
