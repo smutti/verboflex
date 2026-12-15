@@ -293,3 +293,29 @@ new work still queued. **Change sets** reports catalog progress for individual j
 Refresh never approves drafts or opens a pull request. The strings workspace refreshes
 small visible result sets while approved additions await import, without replacing
 an open editor. Saved changes also refresh the current search immediately.
+
+## Bounded background queue
+
+The database outbox remains the durable source of truth. Redis dispatch leases
+coalesce repeated messages for the same branch or bulk-approval job while it
+waits or runs.
+Completion releases only its own lease. A failed send releases the lease; a
+crashed producer/worker or lost broker message recovers after the ten-minute
+lease expires (extended beyond the configured hard time limit for longer jobs).
+Messages expire with their leases, and the dispatcher retries
+pending database jobs without losing approvals. Periodic scheduler triggers use
+a one-minute lease and expiry, so stale ticks do not replay obsolete sweeps.
+
+New publication jobs and the dispatchers that discover them use priority 0;
+history observations and other periodic sweeps use priority 9 on the Redis queue. Worker prefetch is one. Pending publications are
+selected before history checks, and a workflow with queued/running publications
+pauses its history observations. Branch tasks use the configured import task
+time limits, bounding an individual stalled provider request sequence.
+
+Workers recheck the 15-minute observation interval under the database row lock,
+including messages queued before a previous check finished. An observation that
+receives a provider rate limit retains its receipt and pauses sibling background
+checks for that workflow for one hour. This cooldown does not prevent publishing
+new approvals; publication retains its own persisted provider retry policy.
+These checks only update verified target/PR observations and never infer target
+integration from a working-branch commit.

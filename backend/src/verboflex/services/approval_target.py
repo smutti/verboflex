@@ -23,6 +23,7 @@ from verboflex.models.product import Product
 from verboflex.models.repository import Repository
 from verboflex.models.review import ReviewActivity, TranslationProposal
 from verboflex.services.branch_jobs import LEASE
+from verboflex.services.branch_observation import observation_due
 from verboflex.services.branch_workflow import active_mapping
 from verboflex.services.submission_codec import decode_approval_snapshot
 from verboflex.services.submission_selection import (
@@ -63,8 +64,12 @@ def current_approval(session: Session, job: BranchJob) -> TranslationProposal | 
 
 
 async def refresh_approval_target(
-    factory: sessionmaker[Session], *, job_id: UUID, reads: SubmissionReadAdapter
-) -> None:
+    factory: sessionmaker[Session],
+    *,
+    job_id: UUID,
+    reads: SubmissionReadAdapter,
+    due_only: bool = False,
+) -> str | None:
     owner, now = uuid4(), datetime.now(UTC)
     with factory.begin() as session:
         job = session.scalar(select(BranchJob).where(BranchJob.id == job_id).with_for_update())
@@ -72,9 +77,10 @@ async def refresh_approval_target(
             job is None
             or job.state != "committed"
             or job.kind != "commit"
+            or (due_only and not observation_due(job, now))
             or (job.owner is not None and job.updated_at > now - LEASE)
         ):
-            return
+            return None
         proposal = current_approval(session, job)
         workflow = session.get_one(BranchWorkflow, job.workflow_id)
         product = session.get_one(Product, workflow.product_id)
@@ -87,7 +93,7 @@ async def refresh_approval_target(
             or job.authority is None
             or job.intent is None
         ):
-            return
+            return None
         captured = decode_approval_snapshot(job.authority)
         if (
             not isinstance(captured, CapturedWritebackAuthority)
@@ -97,7 +103,7 @@ async def refresh_approval_target(
                 for p in captured.proposals
             )
         ):
-            return
+            return None
         repository = session.get_one(Repository, workflow.repository_id)
         workspace, slug = repository.workspace, repository.repository_slug
         target, provider_id = workflow.target_branch, str(job.intent["provider_id"])
@@ -112,20 +118,20 @@ async def refresh_approval_target(
             factory, workspace=workspace, repository_slug=slug, adapter=reads
         )
         if str(identity) != provider_id:
-            return
+            return None
         with factory() as session:
             head = await reads.resolve_repository_branch(
                 session, workspace=workspace, repository_slug=slug, branch=target
             )
         if head.name != target:
-            return
+            return None
         integrated, total = True, 0
         for file in captured.files:
             if (
                 file.authority.repository_id != workflow.repository_id
                 or file.authority.repository_side == "keys"
             ):
-                return
+                return None
             try:
                 with factory() as session:
                     metadata = await reads.read_repository_source_metadata(
@@ -143,7 +149,7 @@ async def refresh_approval_target(
                         or metadata.size_bytes > MAX_CANONICAL_FILE_BYTES
                         or total > MAX_CANONICAL_AGGREGATE_BYTES
                     ):
-                        return
+                        return None
                     content = await reads.read_repository_source_file(
                         session,
                         workspace=workspace,
@@ -158,7 +164,7 @@ async def refresh_approval_target(
                 integrated = False
                 break
             if len(content) != metadata.size_bytes:
-                return
+                return None
             integrated = integrated and contains_approved_values(file, content)
         with factory.begin() as session:
             job = session.get_one(BranchJob, job_id, with_for_update=True)
@@ -185,10 +191,12 @@ async def refresh_approval_target(
                     )
     except BitbucketProviderReadError as error:
         rate_limited = error.kind == "rate_limited"
-        return
+        return "rate_limited" if rate_limited else None
     finally:
         with factory.begin() as session:
             job = session.get_one(BranchJob, job_id, with_for_update=True)
             if job.owner == owner:
                 job.owner, job.updated_at = None, datetime.now(UTC)
                 job.error_code = "rate_limited" if rate_limited else None
+
+    return None

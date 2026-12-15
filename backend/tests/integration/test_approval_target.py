@@ -272,3 +272,54 @@ def test_rate_limited_target_observation_backs_off_without_losing_receipt(
         assert session.get_one(BranchJob, job).error_code is None
         assert job not in dispatchable_jobs(session)
     assert len(remote.commits) == 1 and not remote.prs
+
+
+def test_queued_duplicate_observations_recheck_due_time_before_provider_io(
+    preview_session_factory, monkeypatch
+):
+    factory = preview_session_factory
+    seed, remote = setup(factory, monkeypatch)
+    job = approve(factory, seed, "Synthetic approved value")
+    run(factory, remote, job)
+    original = remote.resolve_repository_branch
+    calls = []
+
+    async def counted(session, **kwargs):
+        calls.append(kwargs)
+        return await original(session, **kwargs)
+
+    remote.resolve_repository_branch = counted
+    with factory.begin() as session:
+        session.get_one(BranchJob, job).updated_at = datetime.now(UTC) - timedelta(minutes=16)
+    for _ in range(20):
+        asyncio.run(refresh_approval_target(factory, job_id=job, reads=remote, due_only=True))
+    assert len(calls) == 1
+    assert len(remote.commits) == 1
+
+
+def test_queued_duplicate_observation_preserves_provider_backoff(
+    preview_session_factory, monkeypatch
+):
+    factory = preview_session_factory
+    seed, remote = setup(factory, monkeypatch)
+    job = approve(factory, seed, "Synthetic approved value")
+    run(factory, remote, job)
+    calls = []
+
+    async def limited(session, **kwargs):
+        calls.append(kwargs)
+        raise BitbucketProviderReadError(kind="rate_limited", provider_status=429)
+
+    remote.resolve_repository_branch = limited
+    with factory.begin() as session:
+        session.get_one(BranchJob, job).updated_at = datetime.now(UTC) - timedelta(minutes=16)
+    assert (
+        asyncio.run(refresh_approval_target(factory, job_id=job, reads=remote, due_only=True))
+        == "rate_limited"
+    )
+    with factory.begin() as session:
+        session.get_one(BranchJob, job).updated_at = datetime.now(UTC) - timedelta(minutes=16)
+    asyncio.run(refresh_approval_target(factory, job_id=job, reads=remote, due_only=True))
+    assert len(calls) == 1
+    with factory() as session:
+        assert session.get_one(BranchJob, job).error_code == "rate_limited"

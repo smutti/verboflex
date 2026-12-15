@@ -5,6 +5,11 @@ from celery.schedules import crontab  # type: ignore[import-untyped]
 
 from verboflex.core.config import Settings, get_settings
 from verboflex.schemas.system import ServiceState
+from verboflex.worker.bounded_tasks import (
+    BACKGROUND_PRIORITY,
+    PERIODIC_TASKS,
+    PUBLICATION_DISPATCH_TASKS,
+)
 
 PREVIEW_RUN_TASK_NAME = "verboflex.preview.run"
 PREVIEW_RECONCILE_TASK_NAME = "verboflex.preview.reconcile_stale_jobs"
@@ -19,6 +24,7 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
     application = Celery(
         "verboflex",
         broker=redis_url,
+        task_cls="verboflex.worker.bounded_tasks:BoundedTask",
         backend=redis_url,
         include=[
             "verboflex.worker.tasks",
@@ -49,8 +55,21 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
         result_backend_max_retries=1,
         result_expires=300,
         worker_hijack_root_logger=False,
-        task_routes={"verboflex.screenshot.run": {"queue": "screenshots"}},
+        worker_prefetch_multiplier=1,
+        task_default_priority=0,
+        broker_transport_options={"queue_order_strategy": "priority"},
+        task_routes={
+            "verboflex.screenshot.run": {"queue": "screenshots"},
+            **{
+                name: {"priority": 0 if name in PUBLICATION_DISPATCH_TASKS else BACKGROUND_PRIORITY}
+                for name in PERIODIC_TASKS
+            },
+        },
         task_annotations={
+            "verboflex.branch.run": {
+                "soft_time_limit": configured.import_soft_time_limit_seconds,
+                "time_limit": configured.import_hard_time_limit_seconds,
+            },
             "verboflex.screenshot.run": {
                 "soft_time_limit": configured.screenshot_timeout_seconds + 30,
                 "time_limit": configured.screenshot_timeout_seconds + 60,

@@ -569,30 +569,50 @@ async def execute_branch_job(
 
 
 async def refresh_branch_pr(
-    factory: sessionmaker[Session], *, job_id: UUID, writes: BitbucketWriteAdapter
-) -> None:
-    with factory() as s:
-        job = s.get(BranchJob, job_id)
-        if job is None or job.state != "open" or job.pr_id is None:
-            return
+    factory: sessionmaker[Session],
+    *,
+    job_id: UUID,
+    writes: BitbucketWriteAdapter,
+    due_only: bool = False,
+) -> str | None:
+    from verboflex.services.branch_observation import observation_due
+
+    owner, now = uuid4(), datetime.now(UTC)
+    with factory.begin() as s:
+        job = s.get(BranchJob, job_id, with_for_update=True)
+        if (
+            job is None
+            or job.state != "open"
+            or job.pr_id is None
+            or (job.owner is not None and job.updated_at > now - LEASE)
+            or (due_only and not observation_due(job, now))
+        ):
+            return None
         workflow = s.get_one(BranchWorkflow, job.workflow_id)
         intent = _intent(workflow, job)
         assert isinstance(intent, PullRequestIntent)
         pr_id = job.pr_id
-    with factory() as s:
-        outcome = await writes.read_pull_request(
-            s, intent=intent, pull_request_id=pr_id, allow_rebased=True
-        )
-    with factory.begin() as s:
-        _, current = _lock(s, job_id)
-        if current.state == "open":
-            current.updated_at = datetime.now(UTC)
-            current.error_code = "rate_limited" if outcome.provider_status == 429 else None
-            if outcome.state == "verified" and outcome.receipt is not None:
-                current.state = {
-                    "OPEN": "open",
-                    "MERGED": "merged",
-                    "DECLINED": "declined",
-                    "SUPERSEDED": "declined",
-                }[outcome.receipt.state]
-                current.commit_hash = outcome.receipt.source_commit
+        job.owner, job.updated_at = owner, now
+    try:
+        with factory() as s:
+            outcome = await writes.read_pull_request(
+                s, intent=intent, pull_request_id=pr_id, allow_rebased=True
+            )
+        with factory.begin() as s:
+            _, current = _lock(s, job_id)
+            if current.state == "open" and current.owner == owner:
+                current.error_code = "rate_limited" if outcome.provider_status == 429 else None
+                if outcome.state == "verified" and outcome.receipt is not None:
+                    current.state = {
+                        "OPEN": "open",
+                        "MERGED": "merged",
+                        "DECLINED": "declined",
+                        "SUPERSEDED": "declined",
+                    }[outcome.receipt.state]
+                    current.commit_hash = outcome.receipt.source_commit
+        return "rate_limited" if outcome.provider_status == 429 else None
+    finally:
+        with factory.begin() as s:
+            current = s.get_one(BranchJob, job_id, with_for_update=True)
+            if current.owner == owner:
+                current.owner, current.updated_at = None, datetime.now(UTC)

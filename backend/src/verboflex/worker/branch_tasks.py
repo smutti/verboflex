@@ -1,7 +1,7 @@
 """Durable approval outbox dispatcher and serial branch worker."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -16,10 +16,29 @@ from verboflex.models.review import ReviewActivity, TranslationProposal
 from verboflex.services.approval_target import refresh_approval_target
 from verboflex.services.bitbucket_oauth import BitbucketOAuthService, BitbucketOAuthTokenExchange
 from verboflex.services.branch_jobs import LEASE, TERMINAL, execute_branch_job, refresh_branch_pr
+from verboflex.services.branch_observation import observation_due, observation_due_clause
+from verboflex.worker.bounded_tasks import (
+    BACKGROUND_PRIORITY,
+    observation_paused,
+    pause_observations,
+)
 from verboflex.worker.celery_app import app
 
 
 async def _run(job_id: UUID) -> None:
+    with SessionFactory() as s:
+        row = s.get(BranchJob, job_id)
+        refresh = row is not None and row.state == "open"
+        check_target = row is not None and row.state == "committed"
+        workflow_id = row.workflow_id if row is not None else None
+        if (
+            row is not None
+            and (refresh or check_target)
+            and (
+                not observation_due(row, datetime.now(UTC)) or observation_paused(app, workflow_id)
+            )
+        ):
+            return
     settings = get_settings()
     reads = BitbucketHttpAdapter(
         settings=settings,
@@ -28,16 +47,21 @@ async def _run(job_id: UUID) -> None:
         ),
     )
     try:
-        with SessionFactory() as s:
-            row = s.get(BranchJob, job_id)
-            refresh = row is not None and row.state == "open"
-            check_target = row is not None and row.state == "committed"
         if check_target:
-            await refresh_approval_target(SessionFactory, job_id=job_id, reads=reads)
-        elif refresh:
-            await refresh_branch_pr(
-                SessionFactory, job_id=job_id, writes=BitbucketWriteAdapter(reads=reads)
+            outcome = await refresh_approval_target(
+                SessionFactory, job_id=job_id, reads=reads, due_only=True
             )
+            if outcome == "rate_limited":
+                pause_observations(app, workflow_id)
+        elif refresh:
+            outcome = await refresh_branch_pr(
+                SessionFactory,
+                job_id=job_id,
+                writes=BitbucketWriteAdapter(reads=reads),
+                due_only=True,
+            )
+            if outcome == "rate_limited":
+                pause_observations(app, workflow_id)
         else:
             await execute_branch_job(
                 SessionFactory,
@@ -77,14 +101,13 @@ def dispatchable_jobs(session: Session) -> list[UUID]:
     # Let a throttled publication resume before spending its budget on history.
     paused_publication = (
         select(earlier.id)
-        .where(earlier.workflow_id == BranchJob.workflow_id, earlier.retry_at.is_not(None))
+        .where(
+            earlier.workflow_id == BranchJob.workflow_id,
+            or_(earlier.retry_at.is_not(None), earlier.state.in_(("queued", "running", "sending"))),
+        )
         .exists()
     )
-    observation_due = (BranchJob.updated_at < now - timedelta(minutes=15)) & or_(
-        BranchJob.error_code.is_(None),
-        BranchJob.error_code != "rate_limited",
-        BranchJob.updated_at < now - timedelta(hours=1),
-    )
+    due = observation_due_clause(now)
     current_approval = (
         select(ReviewActivity.id)
         .join(TranslationProposal, TranslationProposal.id == ReviewActivity.proposal_id)
@@ -110,9 +133,12 @@ def dispatchable_jobs(session: Session) -> list[UUID]:
                     (BranchJob.state == "committed")
                     & current_approval
                     & or_(BranchJob.owner.is_(None), BranchJob.updated_at < now - LEASE)
-                    & observation_due
+                    & due
                     & ~paused_publication,
-                    (BranchJob.state == "open") & observation_due & ~paused_publication,
+                    (BranchJob.state == "open")
+                    & or_(BranchJob.owner.is_(None), BranchJob.updated_at < now - LEASE)
+                    & due
+                    & ~paused_publication,
                 )
             )
             .order_by(BranchJob.state.in_(TERMINAL), BranchJob.updated_at, BranchJob.sequence)
@@ -128,6 +154,22 @@ def dispatch_branch_jobs() -> int:
     refresh_committed_catalogs(SessionFactory)
     with SessionFactory() as s:
         ids = dispatchable_jobs(s)
+        jobs = {
+            job.id: (job.state, job.workflow_id)
+            for job in s.scalars(select(BranchJob).where(BranchJob.id.in_(ids)))
+        }
+    sent = 0
+    paused: dict[UUID, bool] = {}
     for job_id in ids:
-        run_branch_job.delay(str(job_id))
-    return len(ids)
+        state, workflow_id = jobs[job_id]
+        background = state in ("committed", "open")
+        if background:
+            if workflow_id not in paused:
+                paused[workflow_id] = observation_paused(app, workflow_id)
+            if paused[workflow_id]:
+                continue
+        result = run_branch_job.apply_async(
+            args=(str(job_id),), priority=BACKGROUND_PRIORITY if background else 0
+        )
+        sent += result is not None
+    return sent
