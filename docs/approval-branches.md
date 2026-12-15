@@ -177,6 +177,25 @@ PR request instead of choosing a destination. Neither configuration, approval no
 background polling opens a PR. The translation detail explains approval commits
 and links to their history instead of offering the legacy submission action.
 
+## Qt XML approval output
+
+Qt TS publication writes quotation marks and apostrophes in translation text as
+`&quot;` and `&apos;`. The displayed characters remain unchanged; existing entity
+text is not escaped twice. Selected quoted CDATA is converted to ordinary escaped
+XML text, since entity references inside CDATA would be displayed literally.
+Source messages, unrelated translations, attributes, formatting and file layout
+are preserved.
+
+Approving a complete Qt message removes its `type="unfinished"` attribute, including
+when its approved text already matches the working branch. Plural and length-variant
+messages are finished only when all their forms are selected by the approval.
+Draft rendering does not mark a message finished, and obsolete/vanished messages
+remain protected. The worker accepts this expected status transition on subsequent
+approvals and recognizes an already finalized value without creating an empty commit.
+
+These rules apply both to approval-branch commits and approved write-back submissions.
+They do not grant publication permission or move repository work out of Celery.
+
 ## Verification
 
 `test_branch_workflow.py` covers both imported edits and new translations,

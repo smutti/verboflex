@@ -143,7 +143,9 @@ def _render_edits(
     return content, tuple(edit for _, edit in changed)
 
 
-def render_file(snapshot: SourceFileSnapshot, edits: tuple[WriteOperation, ...]) -> RenderedFile:
+def render_file(
+    snapshot: SourceFileSnapshot, edits: tuple[WriteOperation, ...], *, approved: bool = False
+) -> RenderedFile:
     if type(snapshot) is not SourceFileSnapshot:
         raise WritebackRejected(WritebackReason.STALE_BASIS)
     if (
@@ -159,12 +161,18 @@ def render_file(snapshot: SourceFileSnapshot, edits: tuple[WriteOperation, ...])
         from verboflex.localization.writing.insertions import render_insertions
 
         content = render_insertions(replace(snapshot.parser_input, content=content), additions)
+    changed_operations: tuple[WriteOperation, ...] = changed + additions
+    if approved and snapshot.parser_input.format == "qt_ts":
+        content, finalized = qt_ts.finalize_approved(
+            replace(snapshot.parser_input, content=content), edits
+        )
+        changed_operations += tuple(op for op in finalized if op not in changed_operations)
     return RenderedFile(
         snapshot.authority,
         snapshot.parser_input.content,
         content,
         snapshot.authority.sha256,
         hashlib.sha256(content).hexdigest(),
-        changed + additions,
+        changed_operations,
         snapshot.attributes,
     )

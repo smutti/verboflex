@@ -21,7 +21,7 @@ QT = (
 PATH = "labels_it.ts"
 
 
-def setup_qt(factory, monkeypatch):
+def setup_qt(factory, monkeypatch, *, content=QT):
     from tests.integration import test_writeback_authority as fixtures
     from verboflex.integrations.bitbucket.client import BitbucketProviderReadError
 
@@ -36,7 +36,7 @@ def setup_qt(factory, monkeypatch):
         factory,
         monkeypatch,
         members=1,
-        files={PATH: QT, "labels_en.ts": QT.replace(b'language="it"', b'language="en"')},
+        files={PATH: content, "labels_en.ts": content.replace(b'language="it"', b'language="en"')},
     )
     with factory.begin() as s:
         configure(
@@ -147,3 +147,38 @@ def test_qt_two_queued_approvals_use_their_own_previous_value(preview_session_fa
     assert remote.versions[remote.head][PATH] == QT.replace(b">Ciao<", b">Second<")
     with factory() as s:
         assert set(s.scalars(select(BranchJob.state))) == {"committed"}
+
+
+def test_qt_approval_finishes_encodes_and_replays_without_an_empty_commit(
+    preview_session_factory, monkeypatch
+):
+    factory = preview_session_factory
+    original = QT.replace(b"<translation>", b'<translation type="unfinished">')
+    seed, remote = setup_qt(factory, monkeypatch, content=original)
+    text = 'Press "Start" & don\'t wait'
+    first = approve(factory, seed, text)
+    assert run(factory, remote, first) == ("committed", None)
+    expected = QT.replace(b">Ciao<", b">Press &quot;Start&quot; &amp; don&apos;t wait<")
+    assert remote.versions[remote.head][PATH] == expected
+    assert remote.versions[remote.head]["labels_en.ts"] == seed.adapter.files["labels_en.ts"]
+    again = approve(factory, seed, text)
+    assert run(factory, remote, again) == ("committed", None)
+    assert len(remote.commits) == 1
+    later = approve(factory, seed, 'Press "Next"')
+    assert run(factory, remote, later) == ("committed", None)
+    assert remote.versions[remote.head][PATH] == QT.replace(b">Ciao<", b">Press &quot;Next&quot;<")
+    assert len(remote.commits) == 2
+
+
+def test_qt_matching_approved_text_still_publishes_status_and_entity_changes(
+    preview_session_factory, monkeypatch
+):
+    factory = preview_session_factory
+    original = QT.replace(b"<translation>", b'<translation type="unfinished">').replace(
+        b">Ciao<", b'>Press "Start"<'
+    )
+    seed, remote = setup_qt(factory, monkeypatch, content=original)
+    job = approve(factory, seed, 'Press "Start"')
+    assert run(factory, remote, job) == ("committed", None)
+    assert len(remote.commits) == 1
+    assert remote.versions[remote.head][PATH] == QT.replace(b">Ciao<", b">Press &quot;Start&quot;<")
